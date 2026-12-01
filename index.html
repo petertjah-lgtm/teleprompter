@@ -1,0 +1,527 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="theme-color" content="#000000">
+<title>Prompter</title>
+<style>
+  :root{
+    --bg:#0b0b0d; --panel:#16161a; --line:#2a2a31; --text:#f4f4f5; --muted:#9a9aa4;
+    --accent:#ffcc33; --rec:#ff3b30; --read:#ffffff; --done:#5c5c66;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%;background:var(--bg);color:var(--text);
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Inter,Roboto,sans-serif}
+  button,select,input{font:inherit;color:inherit}
+  .hidden{display:none!important}
+
+  /* ---------- Editor screen ---------- */
+  #editor{max-width:880px;margin:0 auto;padding:32px 16px;display:flex;flex-direction:column;gap:16px;min-height:100%}
+  #editor h1{margin:0;font-size:22px;letter-spacing:.2px}
+  #editor h1 span{color:var(--accent)}
+  #script{flex:1;min-height:320px;width:100%;resize:vertical;background:var(--panel);border:1px solid var(--line);
+    border-radius:12px;padding:16px;font-size:17px;line-height:1.6;color:var(--text)}
+  #script:focus{outline:2px solid var(--accent);outline-offset:-1px}
+  .meta{color:var(--muted);font-size:14px;display:flex;gap:16px;flex-wrap:wrap}
+  .opts{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px}
+  .opt{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:12px;display:flex;flex-direction:column;gap:6px}
+  .opt label{font-size:13px;color:var(--muted)}
+  .opt select,.opt input[type=range]{width:100%}
+  .opt select{background:#0f0f12;border:1px solid var(--line);border-radius:8px;padding:6px}
+  .check{display:flex;align-items:center;gap:8px;font-size:15px}
+  .btn{background:var(--accent);color:#111;border:0;border-radius:10px;padding:14px 22px;font-weight:700;font-size:16px;cursor:pointer}
+  .btn.ghost{background:transparent;color:var(--text);border:1px solid var(--line);font-weight:500}
+  .row{display:flex;gap:12px;flex-wrap:wrap;align-items:center}
+  .hint{color:var(--muted);font-size:13px;line-height:1.6}
+  kbd{background:#22222a;border:1px solid var(--line);border-radius:4px;padding:1px 6px;font-size:12px}
+
+  /* ---------- Prompter screen ---------- */
+  #stage{position:fixed;inset:0;background:#000;overflow:hidden;touch-action:none;-webkit-user-select:none;user-select:none}
+  #cam{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;transform:scaleX(-1)}
+  /* dark veil between camera and text: makes the text readable, adjustable */
+  #veil{position:absolute;inset:0;background:#000;pointer-events:none}
+  #viewport{position:absolute;inset:0;overflow:hidden}
+  #viewport.mirror #track{transform-origin:center}
+  #track{position:absolute;left:0;right:0;top:0;will-change:transform;padding:0 6vw}
+  #text{margin:0 auto;font-family:"Helvetica Neue",Helvetica,Arial,system-ui,sans-serif;font-weight:600;letter-spacing:.005em;line-height:1.35;color:var(--read);white-space:pre-wrap;word-wrap:break-word;
+    text-shadow:0 2px 8px rgba(0,0,0,.8)}
+  #text .w.said{opacity:.35}
+  #text .w.cur{color:var(--accent)}
+  #marker{position:absolute;left:0;right:0;height:0;border-top:2px dashed rgba(255,204,51,.55);pointer-events:none}
+  #marker::before{content:"▶";position:absolute;left:10px;top:-14px;color:var(--accent);font-size:20px}
+  #hud{position:absolute;left:50%;bottom:calc(16px + env(safe-area-inset-bottom));transform:translateX(-50%);display:flex;gap:8px;align-items:center;
+    background:rgba(22,22,26,.92);border:1px solid var(--line);border-radius:14px;padding:8px;flex-wrap:wrap;
+    justify-content:center;max-width:calc(100% - 32px);transition:opacity .3s}
+  #hud.idle{opacity:0}
+  #hud button{background:#22222a;border:1px solid var(--line);border-radius:9px;padding:8px 12px;cursor:pointer;min-width:40px}
+  #hud button.on{background:var(--accent);color:#111;border-color:var(--accent)}
+  #hud .rec.on{background:var(--rec);border-color:var(--rec);color:#fff}
+  #hud .val{font-variant-numeric:tabular-nums;color:var(--muted);font-size:13px;min-width:54px;text-align:center}
+  #hud .sl{display:flex;align-items:center;gap:6px;font-size:13px;color:var(--muted);padding:0 4px}
+  #hud .sl input{width:90px}
+  #hud .break{flex-basis:100%;height:0}
+  @media (min-width:700px){ #hud .break{display:none} }
+  @media (max-width:699px){
+    #hud{left:12px;right:12px;transform:none;max-width:none;gap:6px}
+    #hud button{padding:10px;min-width:44px}
+    #hud .sl{flex:1}
+    #hud .sl input{width:100%}
+  }
+  #status{position:absolute;top:calc(14px + env(safe-area-inset-top));right:16px;display:flex;gap:10px;align-items:center;font-size:14px;
+    background:rgba(0,0,0,.55);padding:6px 10px;border-radius:999px}
+  #status .dot{width:10px;height:10px;border-radius:50%;background:var(--rec);animation:blink 1s infinite}
+  @keyframes blink{50%{opacity:.25}}
+  #countdown{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-size:30vh;
+    font-weight:800;color:var(--accent);background:rgba(0,0,0,.55)}
+  #progress{position:absolute;left:0;top:0;height:3px;background:var(--accent);width:0}
+
+  /* ---------- Review dialog ---------- */
+  #review{position:fixed;inset:0;background:rgba(0,0,0,.85);display:flex;align-items:center;justify-content:center;padding:16px;z-index:10}
+  #review .card{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:16px;width:min(720px,100%);
+    display:flex;flex-direction:column;gap:12px}
+  #review video{width:100%;max-height:60vh;background:#000;border-radius:10px}
+</style>
+</head>
+<body>
+
+<!-- =============== EDITOR =============== -->
+<section id="editor">
+  <h1>Prompt<span>er</span></h1>
+  <textarea id="script" placeholder="Paste or write your script here…&#10;&#10;Tip: a blank line becomes a pause marker."></textarea>
+  <div class="meta"><span id="wc">0 words</span><span id="eta">~0:00 at 150 wpm</span><span>Saved on this device automatically</span></div>
+
+  <div class="opts">
+    <div class="opt"><label>Scroll mode</label>
+      <select id="mode">
+        <option value="voice">Follow my voice (auto)</option>
+        <option value="speed">Fixed speed</option>
+      </select></div>
+    <div class="opt"><label>Speed <span id="speedV"></span></label><input id="speed" type="range" min="40" max="260" step="5" value="140"></div>
+    <div class="opt"><label>Text size <span id="sizeV"></span></label><input id="size" type="range" min="28" max="110" step="2" value="56"></div>
+    <div class="opt"><label>Text width <span id="widthV"></span></label><input id="width" type="range" min="40" max="100" step="5" value="70"></div>
+    <div class="opt"><label>Reading line height <span id="lineV"></span></label><input id="line" type="range" min="10" max="60" step="5" value="25"></div>
+    <div class="opt"><label>Text see-through <span id="alphaV"></span></label><input id="alpha" type="range" min="15" max="100" step="5" value="70"></div>
+    <div class="opt"><label>Dim camera behind text <span id="dimV"></span></label><input id="dim" type="range" min="0" max="85" step="5" value="25"></div>
+    <div class="opt"><label>Camera</label><select id="camSel"></select></div>
+    <div class="opt"><label>Microphone</label><select id="micSel"><option value="">Default mic</option></select></div>
+    <div class="opt"><label>Voice language</label>
+      <select id="lang">
+        <option value="en-US">English (US)</option><option value="en-GB">English (UK)</option>
+        <option value="id-ID">Bahasa Indonesia</option><option value="es-ES">Español</option>
+        <option value="fr-FR">Français</option><option value="de-DE">Deutsch</option>
+        <option value="pt-BR">Português (BR)</option><option value="zh-CN">中文</option><option value="ja-JP">日本語</option>
+      </select></div>
+    <div class="opt">
+      <label class="check"><input type="checkbox" id="mirror"> Mirror text (beam-splitter rig)</label>
+      <label class="check"><input type="checkbox" id="countOn" checked> 3-second countdown</label>
+    </div>
+  </div>
+
+  <div class="row">
+    <button class="btn" id="go">Start prompter</button>
+    <button class="btn ghost" id="camGrant">Enable camera &amp; mic</button>
+  </div>
+  <p class="hint">
+    <kbd>Space</kbd> play/pause · <kbd>↑</kbd><kbd>↓</kbd> speed · <kbd>←</kbd><kbd>→</kbd> nudge back/forward ·
+    <kbd>R</kbd> record · <kbd>M</kbd> mirror · <kbd>+</kbd><kbd>−</kbd> text size · <kbd>Home</kbd> restart · <kbd>Esc</kbd> back to script.
+    Scroll wheel or drag also moves the text. Recording stays on your computer — nothing is uploaded.
+    Voice-follow uses your browser's speech recognition (best in Chrome/Edge).
+  </p>
+</section>
+
+<!-- =============== PROMPTER =============== -->
+<section id="stage" class="hidden">
+  <video id="cam" autoplay muted playsinline class="hidden"></video>
+  <div id="veil"></div>
+  <div id="viewport"><div id="track"><div id="text"></div></div></div>
+  <div id="marker"></div>
+  <div id="progress"></div>
+  <div id="status" class="hidden"><span class="dot"></span><span id="recTime">0:00</span></div>
+  <div id="countdown" class="hidden"></div>
+  <div id="hud">
+    <button id="bBack" title="Back to script (Esc)">✕</button>
+    <button id="bRestart" title="Restart (Home)">⏮</button>
+    <button id="bPlay" title="Play/Pause (Space)">▶</button>
+    <button id="bSlow" title="Slower (↓)">−</button><span class="val" id="hSpeed"></span><button id="bFast" title="Faster (↑)">+</button>
+    <button id="bVoice" title="Follow my voice">🎙 Voice</button>
+    <button id="bMirror" title="Mirror (M)">⇋</button>
+    <button id="bRec" class="rec" title="Record (R)">● Rec</button>
+    <span class="break"></span>
+    <label class="sl" title="How solid the text looks">Text <input id="hAlpha" type="range" min="15" max="100" step="5"></label>
+    <label class="sl" title="How much the camera is darkened behind the text">Dim <input id="hDim" type="range" min="0" max="85" step="5"></label>
+  </div>
+</section>
+
+<!-- =============== REVIEW =============== -->
+<div id="review" class="hidden">
+  <div class="card">
+    <strong>Take <span id="takeNo">1</span></strong>
+    <video id="playback" controls playsinline></video>
+    <div class="row">
+      <a class="btn" id="dl" download>Download</a>
+      <button class="btn ghost" id="retake">Retake</button>
+      <button class="btn ghost" id="closeReview">Close</button>
+    </div>
+  </div>
+</div>
+
+<script>
+(() => {
+  const $ = id => document.getElementById(id);
+  const store = {
+    get(k, d){ try{ const v = localStorage.getItem('prompter.'+k); return v===null?d:JSON.parse(v);}catch(e){return d;} },
+    set(k, v){ try{ localStorage.setItem('prompter.'+k, JSON.stringify(v)); }catch(e){} }
+  };
+
+  // ---------- Settings ----------
+  const phone = matchMedia('(max-width:700px)').matches;
+  const S = Object.assign({
+    script: "Hi, I'm Peter.\n\nToday I want to show you a simple trick that changed how I record videos.\n\nPaste your own script here, hit start, and just talk. The text follows your voice.",
+    mode:'voice', speed:140, size: phone ? 34 : 56, width: phone ? 100 : 70, line: phone ? 12 : 25,
+    alpha:70, dim:25, mirror:false, countOn:true, lang:'en-US', camId:'front', micId:''
+  }, store.get('settings', {}));
+  const save = () => store.set('settings', S);
+
+  const el = { script:$('script'), mode:$('mode'), speed:$('speed'), size:$('size'), width:$('width'),
+               line:$('line'), alpha:$('alpha'), dim:$('dim'), mirror:$('mirror'), countOn:$('countOn'), lang:$('lang') };
+  el.script.value = S.script; el.mode.value = S.mode; el.speed.value = S.speed; el.size.value = S.size;
+  el.width.value = S.width; el.line.value = S.line; el.alpha.value = S.alpha; el.dim.value = S.dim;
+  el.mirror.checked = S.mirror; el.countOn.checked = S.countOn; el.lang.value = S.lang;
+  $('hAlpha').value = S.alpha; $('hDim').value = S.dim;
+
+  function refreshLabels(){
+    $('alphaV').textContent = S.alpha + '% solid';
+    $('dimV').textContent = S.dim + '%';
+    $('speedV').textContent = S.speed + ' wpm';
+    $('sizeV').textContent = S.size + 'px';
+    $('widthV').textContent = S.width + '%';
+    $('lineV').textContent = S.line + '% from top';
+    const n = words(S.script).length;
+    $('wc').textContent = n + ' words';
+    const sec = Math.round(n / S.speed * 60);
+    $('eta').textContent = `~${fmt(sec)} at ${S.speed} wpm`;
+  }
+  const words = t => t.trim() ? t.trim().split(/\s+/) : [];
+  const fmt = s => Math.floor(s/60) + ':' + String(s%60).padStart(2,'0');
+
+  for (const k of ['speed','size','width','line','alpha','dim']) el[k].addEventListener('input', e => { S[k] = +e.target.value; save(); refreshLabels(); applyStyle(); });
+  // the same two sliders live in the on-screen controls while recording
+  $('hAlpha').addEventListener('input', e => { S.alpha = +e.target.value; el.alpha.value = S.alpha; save(); refreshLabels(); applyStyle(); poke(); });
+  $('hDim').addEventListener('input', e => { S.dim = +e.target.value; el.dim.value = S.dim; save(); refreshLabels(); applyStyle(); poke(); });
+  // keep slider drags from scrolling the text or toggling play
+  ['hud'].forEach(id => $(id).addEventListener('pointerdown', e => e.stopPropagation()));
+  el.script.addEventListener('input', e => { S.script = e.target.value; save(); refreshLabels(); });
+  el.mode.addEventListener('change', e => { S.mode = e.target.value; save(); });
+  el.mirror.addEventListener('change', e => { S.mirror = e.target.checked; save(); applyStyle(); });
+  el.countOn.addEventListener('change', e => { S.countOn = e.target.checked; save(); });
+  el.lang.addEventListener('change', e => { S.lang = e.target.value; save(); });
+  refreshLabels();
+
+  // ---------- Devices ----------
+  let camStream = null;
+  async function listDevices(){
+    if (!navigator.mediaDevices?.enumerateDevices) return;
+    const devs = await navigator.mediaDevices.enumerateDevices();
+    const fill = (sel, kind, first) => {
+      sel.innerHTML = `<option value="">${first}</option>`;
+      devs.filter(d => d.kind === kind).forEach((d,i) => {
+        const o = document.createElement('option'); o.value = d.deviceId; o.textContent = d.label || `${kind} ${i+1}`; sel.appendChild(o);
+      });
+    };
+    const cs = $('camSel');
+    fill(cs, 'videoinput', 'Camera off');
+    // simple front/back choices first — these work on phones even before permission is granted
+    cs.insertBefore(new Option('Back camera', 'back'), cs.options[1] || null);
+    cs.insertBefore(new Option('Front camera (selfie)', 'front'), cs.options[1]);
+    fill($('micSel'), 'audioinput', 'Default mic');
+    cs.value = S.camId; $('micSel').value = S.micId;
+    if (cs.value !== S.camId) cs.value = 'front';
+  }
+  $('camGrant').onclick = async () => {
+    try {
+      const s = await navigator.mediaDevices.getUserMedia({video:true, audio:true});
+      s.getTracks().forEach(t => t.stop());
+      await listDevices();
+      $('camGrant').textContent = 'Camera & mic enabled ✓';
+    } catch(e){ alert('Could not access camera/mic: ' + e.message); }
+  };
+  $('camSel').onchange = e => { S.camId = e.target.value; save(); };
+  $('micSel').onchange = e => { S.micId = e.target.value; save(); };
+  listDevices();
+
+  async function startCamera(){
+    stopCamera();
+    if (!S.camId) { $('cam').classList.add('hidden'); return; }
+    const portrait = innerHeight > innerWidth;
+    const size = portrait ? { width:{ideal:1080}, height:{ideal:1920} } : { width:{ideal:1920}, height:{ideal:1080} };
+    const video = S.camId === 'front' ? { facingMode:'user', ...size }
+                : S.camId === 'back'  ? { facingMode:{ideal:'environment'}, ...size }
+                : { deviceId:{exact:S.camId}, ...size };
+    video.frameRate = { ideal:30 };
+    try {
+      camStream = await navigator.mediaDevices.getUserMedia({
+        video, audio: S.micId ? { deviceId:{exact:S.micId} } : { echoCancellation:true, noiseSuppression:true }
+      });
+      // selfie view is mirrored on screen (like the native camera); the recording itself is not
+      $('cam').style.transform = S.camId === 'back' ? 'none' : 'scaleX(-1)';
+      $('cam').srcObject = camStream; $('cam').classList.remove('hidden');
+    } catch(e){
+      camStream = null; $('cam').classList.add('hidden');
+      if (!window.isSecureContext) alert('The camera only works when this page is opened over https:// (or from this computer).');
+      console.warn(e);
+    }
+  }
+  // keep the phone screen awake while the prompter is open
+  let wakeLock = null;
+  async function keepAwake(on){
+    try {
+      if (on && 'wakeLock' in navigator) wakeLock = await navigator.wakeLock.request('screen');
+      else if (!on && wakeLock) { await wakeLock.release(); wakeLock = null; }
+    } catch(e){}
+  }
+  function stopCamera(){ if (camStream){ camStream.getTracks().forEach(t=>t.stop()); camStream=null; } }
+
+  // ---------- Prompter rendering ----------
+  const track = $('track'), textEl = $('text'), viewport = $('viewport');
+  let wordEls = [], normWords = [];
+  let y = 0;            // current scroll offset in px
+  let playing = false, last = 0;
+  let targetY = null;   // voice-follow target
+
+  const norm = w => w.toLowerCase().normalize('NFKD').replace(/[̀-ͯ]/g,'').replace(/[^\p{L}\p{N}']/gu,'');
+
+  function buildText(){
+    textEl.innerHTML = '';
+    wordEls = []; normWords = [];
+    const parts = S.script.split(/(\s+)/);
+    for (const p of parts){
+      if (!p) continue;
+      if (/^\s+$/.test(p)) {
+        // blank line -> visual pause marker
+        if ((p.match(/\n/g)||[]).length >= 2) textEl.appendChild(document.createTextNode('\n  ·  ·  ·\n'));
+        else textEl.appendChild(document.createTextNode(p));
+      } else {
+        const s = document.createElement('span'); s.className = 'w'; s.textContent = p;
+        textEl.appendChild(s); wordEls.push(s); normWords.push(norm(p));
+      }
+    }
+  }
+  function applyStyle(){
+    textEl.style.fontSize = S.size + 'px';
+    textEl.style.opacity = S.alpha / 100;          // text see-through
+    $('veil').style.opacity = S.dim / 100;         // darken camera behind text
+    $('hAlpha').value = S.alpha; $('hDim').value = S.dim;
+    textEl.style.maxWidth = S.width + '%';
+    $('marker').style.top = S.line + '%';
+    viewport.style.transform = S.mirror ? 'scaleX(-1)' : '';
+    $('bMirror')?.classList.toggle('on', S.mirror);
+    $('hSpeed').textContent = S.speed + ' wpm';
+    $('bVoice').classList.toggle('on', S.mode === 'voice');
+    render();
+  }
+  const lineY = () => viewport.clientHeight * S.line / 100;
+  const maxY = () => Math.max(0, textEl.offsetHeight - 10);
+  function render(){
+    y = Math.max(0, Math.min(y, maxY()));
+    track.style.transform = `translateY(${lineY() - y}px)`;
+    $('progress').style.width = (maxY() ? (y / maxY()) * 100 : 0) + '%';
+  }
+
+  // px per second for fixed-speed mode: estimate from avg words per line height
+  function pxPerSec(){
+    const n = wordEls.length || 1;
+    const pxPerWord = textEl.offsetHeight / n;
+    return pxPerWord * S.speed / 60;
+  }
+
+  function loop(t){
+    const dt = last ? Math.min(0.1, (t - last) / 1000) : 0; last = t;
+    if (playing){
+      if (S.mode === 'voice' && recog){
+        if (targetY !== null) y += (targetY - y) * Math.min(1, dt * 4); // ease toward spoken word
+      } else {
+        y += pxPerSec() * dt;
+      }
+      render();
+      if (S.mode !== 'voice' && y >= maxY()) setPlaying(false);
+    }
+    requestAnimationFrame(loop);
+  }
+  requestAnimationFrame(loop);
+
+  function setPlaying(p){
+    playing = p;
+    $('bPlay').textContent = p ? '❚❚' : '▶';
+    $('bPlay').classList.toggle('on', p);
+    if (S.mode === 'voice') p ? startVoice() : stopVoice();
+  }
+
+  // ---------- Voice follow ----------
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  let recog = null, cursor = 0, wantVoice = false;
+
+  function startVoice(){
+    if (!SR){ alert('Voice-follow needs Chrome or Edge. Switching to fixed speed.'); S.mode='speed'; save(); applyStyle(); return; }
+    if (recog) return;
+    wantVoice = true;
+    recog = new SR(); recog.continuous = true; recog.interimResults = true; recog.lang = S.lang;
+    recog.onresult = ev => {
+      // use the most recent ~6 spoken words to locate position
+      let txt = '';
+      for (let i = ev.resultIndex; i < ev.results.length; i++) txt += ' ' + ev.results[i][0].transcript;
+      const spoken = txt.split(/\s+/).map(norm).filter(Boolean).slice(-6);
+      if (spoken.length) locate(spoken);
+    };
+    recog.onerror = e => { if (e.error === 'not-allowed') { alert('Microphone permission was denied.'); wantVoice=false; } };
+    recog.onend = () => { recog = null; if (wantVoice && playing) startVoice(); }; // auto-restart (Chrome stops after silence)
+    try { recog.start(); } catch(e){}
+  }
+  function stopVoice(){ wantVoice = false; if (recog){ try{recog.stop();}catch(e){} recog = null; } }
+
+  // Find where the spoken words best match the script, searching a window ahead of the cursor.
+  function locate(spoken){
+    const from = Math.max(0, cursor - 8), to = Math.min(normWords.length, cursor + 40);
+    let best = -1, bestScore = 0;
+    for (let i = from; i < to; i++){
+      // score: how many of the spoken tail words match script words ending at i (fuzzy alignment)
+      let score = 0, j = i;
+      for (let k = spoken.length - 1; k >= 0 && j >= 0; k--){
+        if (normWords[j] === spoken[k] || (spoken[k].length > 3 && normWords[j]?.startsWith(spoken[k].slice(0,4)))) { score += 1; j--; }
+        else if (normWords[j-1] === spoken[k]) { score += 0.6; j -= 2; }
+        else { j--; }
+      }
+      score -= Math.abs(i - cursor) * 0.01;          // prefer nearby positions
+      if (score > bestScore){ bestScore = score; best = i; }
+    }
+    const needed = Math.min(2, spoken.length);
+    if (best >= 0 && bestScore >= needed - 0.05 && best >= cursor - 3) setCursor(best + 1);
+  }
+  function setCursor(i){
+    cursor = Math.max(0, Math.min(i, wordEls.length - 1));
+    wordEls.forEach((w, k) => { w.classList.toggle('said', k < cursor); w.classList.toggle('cur', k === cursor); });
+    const w = wordEls[cursor];
+    if (w) targetY = w.offsetTop + w.offsetHeight / 2;
+  }
+  function cursorFromY(){
+    // after manual scroll, resync the voice cursor to the word at the reading line
+    let i = wordEls.findIndex(w => w.offsetTop + w.offsetHeight/2 >= y);
+    if (i < 0) i = wordEls.length - 1;
+    setCursor(i); targetY = y;
+  }
+
+  // ---------- Recording ----------
+  let rec = null, chunks = [], recStart = 0, recTimer = null, takes = 0, lastUrl = null;
+  function pickMime(){
+    const opts = ['video/mp4;codecs=avc1.42E01E,mp4a.40.2','video/mp4','video/webm;codecs=vp9,opus','video/webm;codecs=vp8,opus','video/webm'];
+    return opts.find(m => window.MediaRecorder && MediaRecorder.isTypeSupported(m)) || '';
+  }
+  async function toggleRec(){
+    if (rec) { rec.stop(); return; }
+    if (!camStream){
+      if (!S.camId){ alert('Choose a camera first (Esc → Camera).'); return; }
+      await startCamera(); if (!camStream) return;
+    }
+    const mimeType = pickMime();
+    rec = new MediaRecorder(camStream, mimeType ? { mimeType, videoBitsPerSecond: 8_000_000 } : undefined);
+    chunks = [];
+    rec.ondataavailable = e => e.data.size && chunks.push(e.data);
+    rec.onstop = () => {
+      clearInterval(recTimer); $('status').classList.add('hidden'); $('bRec').classList.remove('on'); $('bRec').textContent = '● Rec';
+      const type = rec.mimeType || 'video/webm'; rec = null;
+      const blob = new Blob(chunks, { type });
+      if (lastUrl) URL.revokeObjectURL(lastUrl);
+      lastUrl = URL.createObjectURL(blob);
+      takes++; $('takeNo').textContent = takes;
+      $('playback').src = lastUrl;
+      $('dl').href = lastUrl;
+      $('dl').download = `take-${takes}-${new Date().toISOString().slice(0,19).replace(/[:T]/g,'-')}.${type.includes('mp4')?'mp4':'webm'}`;
+      setPlaying(false);
+      $('review').classList.remove('hidden');
+    };
+    const begin = () => {
+      rec.start(1000); recStart = Date.now();
+      $('status').classList.remove('hidden'); $('bRec').classList.add('on'); $('bRec').textContent = '■ Stop';
+      recTimer = setInterval(() => $('recTime').textContent = fmt(Math.floor((Date.now()-recStart)/1000)), 250);
+      setPlaying(true);
+    };
+    S.countOn ? countdown(begin) : begin();
+  }
+  function countdown(cb){
+    const c = $('countdown'); let n = 3; c.textContent = n; c.classList.remove('hidden');
+    const t = setInterval(() => { n--; if (n <= 0){ clearInterval(t); c.classList.add('hidden'); cb(); } else c.textContent = n; }, 1000);
+  }
+  $('retake').onclick = () => { $('review').classList.add('hidden'); restart(); toggleRec(); };
+  $('closeReview').onclick = () => { $('review').classList.add('hidden'); $('playback').pause(); };
+
+  // ---------- Navigation ----------
+  async function openStage(){
+    $('editor').classList.add('hidden'); $('stage').classList.remove('hidden');
+    buildText(); applyStyle(); restart();
+    await startCamera();
+    keepAwake(true);
+    try { await document.documentElement.requestFullscreen?.(); } catch(e){}
+    poke();
+  }
+  function closeStage(){
+    if (rec) rec.stop();
+    setPlaying(false); stopVoice(); stopCamera(); keepAwake(false);
+    $('stage').classList.add('hidden'); $('editor').classList.remove('hidden');
+    if (document.fullscreenElement) document.exitFullscreen?.();
+  }
+  function restart(){ y = 0; targetY = 0; setCursor(0); render(); }
+  function togglePlay(){
+    if (!playing && S.countOn && !rec && y === 0) countdown(() => setPlaying(true));
+    else setPlaying(!playing);
+  }
+  function speed(d){ S.speed = Math.max(40, Math.min(260, S.speed + d)); el.speed.value = S.speed; save(); refreshLabels(); applyStyle(); }
+  function size(d){ S.size = Math.max(28, Math.min(110, S.size + d)); el.size.value = S.size; save(); refreshLabels(); applyStyle(); }
+  function nudge(px){ y += px; render(); cursorFromY(); }
+
+  $('go').onclick = openStage;
+  $('bBack').onclick = closeStage;
+  $('bRestart').onclick = restart;
+  $('bPlay').onclick = togglePlay;
+  $('bSlow').onclick = () => speed(-10);
+  $('bFast').onclick = () => speed(10);
+  $('bMirror').onclick = () => { S.mirror = !S.mirror; el.mirror.checked = S.mirror; save(); applyStyle(); };
+  $('bVoice').onclick = () => {
+    const was = playing; if (was) setPlaying(false);
+    S.mode = S.mode === 'voice' ? 'speed' : 'voice'; el.mode.value = S.mode; save(); applyStyle();
+    cursorFromY(); if (was) setPlaying(true);
+  };
+  $('bRec').onclick = toggleRec;
+
+  document.addEventListener('keydown', e => {
+    if ($('stage').classList.contains('hidden') || !$('review').classList.contains('hidden')) return;
+    const k = e.key;
+    if (k === ' ') { e.preventDefault(); togglePlay(); }
+    else if (k === 'ArrowUp') { e.preventDefault(); speed(10); }
+    else if (k === 'ArrowDown') { e.preventDefault(); speed(-10); }
+    else if (k === 'ArrowLeft') nudge(-S.size * 1.35);
+    else if (k === 'ArrowRight') nudge(S.size * 1.35);
+    else if (k === 'Escape') closeStage();
+    else if (k === 'Home') restart();
+    else if (k.toLowerCase() === 'r') toggleRec();
+    else if (k.toLowerCase() === 'm') $('bMirror').click();
+    else if (k === '+' || k === '=') size(4);
+    else if (k === '-') size(-4);
+    poke();
+  });
+  viewport.addEventListener('wheel', e => { e.preventDefault(); nudge(e.deltaY); }, { passive:false });
+  // touch/mouse: drag to move the text, a quick tap plays/pauses
+  let dragY = null, moved = 0;
+  viewport.addEventListener('pointerdown', e => { dragY = e.clientY; moved = 0; poke(); });
+  window.addEventListener('pointermove', e => { if (dragY !== null){ moved += Math.abs(dragY - e.clientY); nudge(dragY - e.clientY); dragY = e.clientY; } });
+  window.addEventListener('pointerup', () => { if (dragY !== null && moved < 6) togglePlay(); dragY = null; });
+  window.addEventListener('resize', () => { if (wordEls.length) setCursor(cursor); render(); });
+
+  // auto-hide HUD while reading
+  let idleT; function poke(){ $('hud').classList.remove('idle'); clearTimeout(idleT); idleT = setTimeout(() => playing && $('hud').classList.add('idle'), 2500); }
+})();
+</script>
+</body>
+</html>
