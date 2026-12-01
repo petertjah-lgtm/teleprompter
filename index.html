@@ -41,7 +41,9 @@
 
   /* ---------- Prompter screen ---------- */
   #stage{position:fixed;inset:0;background:#000;overflow:hidden;touch-action:none;-webkit-user-select:none;user-select:none}
-  #cam{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;transform:scaleX(-1)}
+  /* the raw camera feed stays invisible; #out shows exactly the frame that gets recorded */
+  #cam{position:absolute;left:0;top:0;width:2px;height:2px;opacity:0;pointer-events:none}
+  #out{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:#000}
   /* dark veil between camera and text: makes the text readable, adjustable */
   #veil{position:absolute;inset:0;background:#000;pointer-events:none}
   #viewport{position:absolute;inset:0;overflow:hidden}
@@ -109,6 +111,13 @@
     <div class="opt"><label>Text see-through <span id="alphaV"></span></label><input id="alpha" type="range" min="15" max="100" step="5" value="70"></div>
     <div class="opt"><label>Dim camera behind text <span id="dimV"></span></label><input id="dim" type="range" min="0" max="85" step="5" value="25"></div>
     <div class="opt"><label>Camera</label><select id="camSel"></select></div>
+    <div class="opt"><label>Video shape</label>
+      <select id="shape">
+        <option value="9:16">Portrait 9:16 (Reels, TikTok, Shorts)</option>
+        <option value="4:5">Portrait 4:5 (Instagram feed)</option>
+        <option value="1:1">Square 1:1</option>
+        <option value="16:9">Landscape 16:9 (YouTube)</option>
+      </select></div>
     <div class="opt"><label>Microphone</label><select id="micSel"><option value="">Default mic</option></select></div>
     <div class="opt"><label>Voice language</label>
       <select id="lang">
@@ -137,7 +146,8 @@
 
 <!-- =============== PROMPTER =============== -->
 <section id="stage" class="hidden">
-  <video id="cam" autoplay muted playsinline class="hidden"></video>
+  <video id="cam" autoplay muted playsinline></video>
+  <canvas id="out" class="hidden"></canvas>
   <div id="veil"></div>
   <div id="viewport"><div id="track"><div id="text"></div></div></div>
   <div id="marker"></div>
@@ -157,6 +167,8 @@
     <span class="break"></span>
     <label class="sl" title="How solid the text looks">Text <input id="hAlpha" type="range" min="15" max="100" step="5"></label>
     <label class="sl" title="How much the camera is darkened behind the text">Dim <input id="hDim" type="range" min="0" max="85" step="5"></label>
+    <span class="break"></span>
+    <span id="camInfo" class="sl" style="font-size:11px;flex:1;justify-content:center"></span>
   </div>
 </section>
 
@@ -186,7 +198,7 @@
   const S = Object.assign({
     script: "Hi, I'm Peter.\n\nToday I want to show you a simple trick that changed how I record videos.\n\nPaste your own script here, hit start, and just talk. The text follows your voice.",
     mode:'voice', speed:140, size: phone ? 34 : 56, width: phone ? 100 : 70, line: phone ? 12 : 25,
-    alpha:70, dim:25, fit:'contain', mirror:false, countOn:true, lang:'en-US', camId:'front', micId:''
+    alpha:70, dim:25, fit:'contain', shape:'9:16', mirror:false, countOn:true, lang:'en-US', camId:'front', micId:''
   }, store.get('settings', {}));
   const save = () => store.set('settings', S);
 
@@ -254,15 +266,19 @@
     } catch(e){ alert('Could not access camera/mic: ' + e.message); }
   };
   $('camSel').onchange = e => { S.camId = e.target.value; save(); };
+  $('shape').value = S.shape;
+  $('shape').onchange = e => { S.shape = e.target.value; save(); sizeCanvas(); };
   $('micSel').onchange = e => { S.micId = e.target.value; save(); };
   listDevices();
 
   async function startCamera(){
     stopCamera();
-    if (!S.camId) { $('cam').classList.add('hidden'); return; }
-    // Always ask in the camera's native landscape terms. Phones rotate the picture to portrait
-    // themselves; asking for a tall 1080x1920 frame makes iPhones crop a narrow strip (looks zoomed in).
-    const size = { width:{ideal:1920}, height:{ideal:1080} };
+    if (!S.camId) { $('out').classList.add('hidden'); return; }
+    // Ask in the camera's native landscape terms (asking for a tall frame makes iPhones crop a
+    // narrow strip). For portrait/square videos ask for the taller 4:3 sensor shape, so the
+    // portrait crop we cut from it keeps as much of the picture as possible.
+    const tall = S.shape !== '16:9';
+    const size = tall ? { width:{ideal:1920}, height:{ideal:1440} } : { width:{ideal:1920}, height:{ideal:1080} };
     const video = S.camId === 'front' ? { facingMode:'user', ...size }
                 : S.camId === 'back'  ? { facingMode:{ideal:'environment'}, ...size }
                 : { deviceId:{exact:S.camId}, ...size };
@@ -272,12 +288,15 @@
         video, audio: S.micId ? { deviceId:{exact:S.micId} } : { echoCancellation:true, noiseSuppression:true }
       });
       // selfie view is mirrored on screen (like the native camera); the recording itself is not
-      $('cam').style.transform = S.camId === 'back' ? 'none' : 'scaleX(-1)';
-      $('cam').srcObject = camStream; $('cam').classList.remove('hidden');
+      $('out').style.transform = S.camId === 'back' ? 'none' : 'scaleX(-1)';
+      const v = $('cam'); v.srcObject = camStream;
+      try { await v.play(); } catch(e){}
+      $('out').classList.remove('hidden');
       applyFit();
       startLevelMeter();
+      startCompositor();
     } catch(e){
-      camStream = null; $('cam').classList.add('hidden');
+      camStream = null; $('out').classList.add('hidden');
       if (!window.isSecureContext) alert('The camera only works when this page is opened over https:// (or from this computer).');
       console.warn(e);
     }
@@ -290,11 +309,48 @@
       else if (!on && wakeLock) { await wakeLock.release(); wakeLock = null; }
     } catch(e){}
   }
-  function stopCamera(){ stopLevelMeter(); if (camStream){ camStream.getTracks().forEach(t=>t.stop()); camStream=null; } }
+  function stopCamera(){ stopLevelMeter(); compositing = false; if (camStream){ camStream.getTracks().forEach(t=>t.stop()); camStream=null; } }
+
+  // ---------- Compositor: cuts the chosen video shape out of the camera picture ----------
+  // The canvas is both the on-screen preview and the recording source, so what you see is
+  // exactly what you get, in the shape you picked, whatever way the camera delivers frames.
+  const out = $('out'), octx = out.getContext('2d');
+  let compositing = false;
+  const SHAPES = { '9:16':[1080,1920], '4:5':[1080,1350], '1:1':[1080,1080], '16:9':[1920,1080] };
+  function sizeCanvas(){
+    const [w, h] = SHAPES[S.shape] || SHAPES['9:16'];
+    const v = $('cam');
+    // never upscale far beyond what the camera actually gives
+    const srcShort = Math.min(v.videoWidth || 1080, v.videoHeight || 1080);
+    const k = Math.min(1, Math.max(0.5, srcShort / Math.min(w, h)));
+    out.width = Math.round(w * k / 2) * 2; out.height = Math.round(h * k / 2) * 2;
+  }
+  function drawFrame(){
+    const v = $('cam'), vw = v.videoWidth, vh = v.videoHeight;
+    if (!vw || !vh) return;
+    const W = out.width, H = out.height;
+    // centre crop ("cover") from the camera frame into the chosen shape
+    const s = Math.max(W / vw, H / vh), sw = W / s, sh = H / s;
+    octx.drawImage(v, (vw - sw) / 2, (vh - sh) / 2, sw, sh, 0, 0, W, H);
+  }
+  function startCompositor(){
+    compositing = true;
+    const v = $('cam');
+    const tick = () => {
+      if (!compositing) return;
+      if (v.videoWidth && (out.dataset.src !== v.videoWidth + 'x' + v.videoHeight + S.shape)) {
+        out.dataset.src = v.videoWidth + 'x' + v.videoHeight + S.shape; sizeCanvas();
+        $('camInfo').textContent = `Camera ${v.videoWidth}×${v.videoHeight} → video ${out.width}×${out.height}`;
+      }
+      drawFrame();
+      v.requestVideoFrameCallback ? v.requestVideoFrameCallback(tick) : requestAnimationFrame(tick);
+    };
+    tick();
+  }
 
   // Whole frame (like the phone's camera app) or fill the screen (crops the edges)
   function applyFit(){
-    $('cam').style.objectFit = S.fit === 'fill' ? 'cover' : 'contain';
+    $('out').style.objectFit = S.fit === 'fill' ? 'cover' : 'contain';
     $('bFit').textContent = S.fit === 'fill' ? '⤡ Fill' : '⤢ Whole';
   }
 
@@ -488,7 +544,9 @@
       await startCamera(); if (!camStream) return;
     }
     const mimeType = pickMime();
-    rec = new MediaRecorder(camStream, mimeType ? { mimeType, videoBitsPerSecond: 8_000_000 } : undefined);
+    // record the shaped canvas picture plus the microphone
+    const recStream = new MediaStream([...out.captureStream(30).getVideoTracks(), ...camStream.getAudioTracks()]);
+    rec = new MediaRecorder(recStream, mimeType ? { mimeType, videoBitsPerSecond: 10_000_000 } : undefined);
     chunks = [];
     rec.ondataavailable = e => e.data.size && chunks.push(e.data);
     rec.onstop = () => {
