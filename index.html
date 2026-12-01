@@ -71,6 +71,8 @@
     #hud .sl{flex:1}
     #hud .sl input{width:100%}
   }
+  #voiceChip{position:absolute;top:calc(14px + env(safe-area-inset-top));left:16px;font-size:13px;
+    background:rgba(0,0,0,.6);color:#fff;padding:6px 10px;border-radius:999px;pointer-events:none}
   #status{position:absolute;top:calc(14px + env(safe-area-inset-top));right:16px;display:flex;gap:10px;align-items:center;font-size:14px;
     background:rgba(0,0,0,.55);padding:6px 10px;border-radius:999px}
   #status .dot{width:10px;height:10px;border-radius:50%;background:var(--rec);animation:blink 1s infinite}
@@ -140,6 +142,7 @@
   <div id="viewport"><div id="track"><div id="text"></div></div></div>
   <div id="marker"></div>
   <div id="progress"></div>
+  <div id="voiceChip" class="hidden"></div>
   <div id="status" class="hidden"><span class="dot"></span><span id="recTime">0:00</span></div>
   <div id="countdown" class="hidden"></div>
   <div id="hud">
@@ -149,6 +152,7 @@
     <button id="bSlow" title="Slower (↓)">−</button><span class="val" id="hSpeed"></span><button id="bFast" title="Faster (↑)">+</button>
     <button id="bVoice" title="Follow my voice">🎙 Voice</button>
     <button id="bMirror" title="Mirror (M)">⇋</button>
+    <button id="bFit" title="Show the whole camera picture or fill the screen">⤢ Whole</button>
     <button id="bRec" class="rec" title="Record (R)">● Rec</button>
     <span class="break"></span>
     <label class="sl" title="How solid the text looks">Text <input id="hAlpha" type="range" min="15" max="100" step="5"></label>
@@ -182,7 +186,7 @@
   const S = Object.assign({
     script: "Hi, I'm Peter.\n\nToday I want to show you a simple trick that changed how I record videos.\n\nPaste your own script here, hit start, and just talk. The text follows your voice.",
     mode:'voice', speed:140, size: phone ? 34 : 56, width: phone ? 100 : 70, line: phone ? 12 : 25,
-    alpha:70, dim:25, mirror:false, countOn:true, lang:'en-US', camId:'front', micId:''
+    alpha:70, dim:25, fit:'contain', mirror:false, countOn:true, lang:'en-US', camId:'front', micId:''
   }, store.get('settings', {}));
   const save = () => store.set('settings', S);
 
@@ -256,8 +260,9 @@
   async function startCamera(){
     stopCamera();
     if (!S.camId) { $('cam').classList.add('hidden'); return; }
-    const portrait = innerHeight > innerWidth;
-    const size = portrait ? { width:{ideal:1080}, height:{ideal:1920} } : { width:{ideal:1920}, height:{ideal:1080} };
+    // Always ask in the camera's native landscape terms. Phones rotate the picture to portrait
+    // themselves; asking for a tall 1080x1920 frame makes iPhones crop a narrow strip (looks zoomed in).
+    const size = { width:{ideal:1920}, height:{ideal:1080} };
     const video = S.camId === 'front' ? { facingMode:'user', ...size }
                 : S.camId === 'back'  ? { facingMode:{ideal:'environment'}, ...size }
                 : { deviceId:{exact:S.camId}, ...size };
@@ -269,6 +274,8 @@
       // selfie view is mirrored on screen (like the native camera); the recording itself is not
       $('cam').style.transform = S.camId === 'back' ? 'none' : 'scaleX(-1)';
       $('cam').srcObject = camStream; $('cam').classList.remove('hidden');
+      applyFit();
+      startLevelMeter();
     } catch(e){
       camStream = null; $('cam').classList.add('hidden');
       if (!window.isSecureContext) alert('The camera only works when this page is opened over https:// (or from this computer).');
@@ -283,7 +290,40 @@
       else if (!on && wakeLock) { await wakeLock.release(); wakeLock = null; }
     } catch(e){}
   }
-  function stopCamera(){ if (camStream){ camStream.getTracks().forEach(t=>t.stop()); camStream=null; } }
+  function stopCamera(){ stopLevelMeter(); if (camStream){ camStream.getTracks().forEach(t=>t.stop()); camStream=null; } }
+
+  // Whole frame (like the phone's camera app) or fill the screen (crops the edges)
+  function applyFit(){
+    $('cam').style.objectFit = S.fit === 'fill' ? 'cover' : 'contain';
+    $('bFit').textContent = S.fit === 'fill' ? '⤡ Fill' : '⤢ Whole';
+  }
+
+  // ---------- Voice level (works on every phone) ----------
+  // Listens to the mic level of the camera stream. Used to pace scrolling by your voice
+  // when word-by-word speech recognition is not available (iPhone, Firefox).
+  let audioCtx = null, analyser = null, levelBuf = null, speakingUntil = 0, noiseFloor = 0.01;
+  function startLevelMeter(){
+    try {
+      const tracks = camStream?.getAudioTracks() || [];
+      if (!tracks.length) return;
+      audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
+      const src = audioCtx.createMediaStreamSource(new MediaStream(tracks));
+      analyser = audioCtx.createAnalyser(); analyser.fftSize = 1024;
+      levelBuf = new Float32Array(analyser.fftSize);
+      src.connect(analyser);
+    } catch(e){ analyser = null; }
+  }
+  function stopLevelMeter(){ analyser = null; }
+  function voiceActive(now){
+    if (!analyser) return false;
+    analyser.getFloatTimeDomainData(levelBuf);
+    let sum = 0; for (const v of levelBuf) sum += v*v;
+    const rms = Math.sqrt(sum / levelBuf.length);
+    // slowly learn the room's background level, then treat clearly louder sound as speech
+    if (rms < noiseFloor * 1.5) noiseFloor = noiseFloor * 0.98 + rms * 0.02;
+    if (rms > Math.max(0.012, noiseFloor * 3)) speakingUntil = now + 450; // bridge short gaps between words
+    return now < speakingUntil;
+  }
 
   // ---------- Prompter rendering ----------
   const track = $('track'), textEl = $('text'), viewport = $('viewport');
@@ -341,14 +381,27 @@
   function loop(t){
     const dt = last ? Math.min(0.1, (t - last) / 1000) : 0; last = t;
     if (playing){
-      if (S.mode === 'voice' && recog){
-        if (targetY !== null) y += (targetY - y) * Math.min(1, dt * 4); // ease toward spoken word
+      if (S.mode === 'voice'){
+        if (t - lastHeard < 3000 && targetY !== null) {
+          // speech recognition is hearing words: glide to the word you're on
+          y += (targetY - y) * Math.min(1, dt * 4);
+          setVoiceChip('Following your words');
+        } else if (voiceActive(t)) {
+          // no words recognised: move at your set speed only while you're talking
+          y += pxPerSec() * dt;
+          setVoiceChip('Moves while you talk');
+        } else {
+          setVoiceChip(analyser ? 'Waiting for your voice…' : 'No microphone');
+        }
       } else {
         y += pxPerSec() * dt;
       }
       render();
       if (S.mode !== 'voice' && y >= maxY()) setPlaying(false);
+    } else if (S.mode === 'voice') {
+      setVoiceChip('Tap ▶ or the text, then start talking');
     }
+    $('voiceChip').classList.toggle('hidden', S.mode !== 'voice' || $('stage').classList.contains('hidden'));
     requestAnimationFrame(loop);
   }
   requestAnimationFrame(loop);
@@ -359,14 +412,18 @@
     $('bPlay').classList.toggle('on', p);
     if (S.mode === 'voice') p ? startVoice() : stopVoice();
   }
+  function setVoiceChip(txt){ const c = $('voiceChip'); if (c.textContent !== txt) c.textContent = txt; }
 
   // ---------- Voice follow ----------
+  // Word-by-word following uses the browser's speech recognition (reliable in Chrome on
+  // Android and computers). On iPhone the camera holds the microphone, so recognition
+  // usually hears nothing; the level meter above takes over automatically.
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-  let recog = null, cursor = 0, wantVoice = false;
+  let recog = null, cursor = 0, wantVoice = false, lastHeard = -1e9, recogFails = 0;
 
   function startVoice(){
-    if (!SR){ alert('Voice-follow needs Chrome or Edge. Switching to fixed speed.'); S.mode='speed'; save(); applyStyle(); return; }
-    if (recog) return;
+    audioCtx?.resume?.();                 // phones only allow audio after a tap
+    if (!SR || recogFails >= 3 || recog) return;
     wantVoice = true;
     recog = new SR(); recog.continuous = true; recog.interimResults = true; recog.lang = S.lang;
     recog.onresult = ev => {
@@ -374,11 +431,14 @@
       let txt = '';
       for (let i = ev.resultIndex; i < ev.results.length; i++) txt += ' ' + ev.results[i][0].transcript;
       const spoken = txt.split(/\s+/).map(norm).filter(Boolean).slice(-6);
-      if (spoken.length) locate(spoken);
+      if (spoken.length) { recogFails = 0; if (locate(spoken)) lastHeard = performance.now(); }
     };
-    recog.onerror = e => { if (e.error === 'not-allowed') { alert('Microphone permission was denied.'); wantVoice=false; } };
-    recog.onend = () => { recog = null; if (wantVoice && playing) startVoice(); }; // auto-restart (Chrome stops after silence)
-    try { recog.start(); } catch(e){}
+    recog.onerror = e => {
+      if (['not-allowed','service-not-allowed','audio-capture'].includes(e.error)) recogFails = 3; // give up, use level meter
+      else recogFails++;
+    };
+    recog.onend = () => { recog = null; if (wantVoice && playing && recogFails < 3) setTimeout(startVoice, 250); }; // restart after silence
+    try { recog.start(); } catch(e){ recog = null; recogFails = 3; }
   }
   function stopVoice(){ wantVoice = false; if (recog){ try{recog.stop();}catch(e){} recog = null; } }
 
@@ -398,7 +458,8 @@
       if (score > bestScore){ bestScore = score; best = i; }
     }
     const needed = Math.min(2, spoken.length);
-    if (best >= 0 && bestScore >= needed - 0.05 && best >= cursor - 3) setCursor(best + 1);
+    if (best >= 0 && bestScore >= needed - 0.05 && best >= cursor - 3) { setCursor(best + 1); return true; }
+    return false;
   }
   function setCursor(i){
     cursor = Math.max(0, Math.min(i, wordEls.length - 1));
@@ -420,6 +481,7 @@
     return opts.find(m => window.MediaRecorder && MediaRecorder.isTypeSupported(m)) || '';
   }
   async function toggleRec(){
+    audioCtx?.resume?.();
     if (rec) { rec.stop(); return; }
     if (!camStream){
       if (!S.camId){ alert('Choose a camera first (Esc → Camera).'); return; }
@@ -474,6 +536,7 @@
   }
   function restart(){ y = 0; targetY = 0; setCursor(0); render(); }
   function togglePlay(){
+    audioCtx?.resume?.();   // must happen inside the tap on phones
     if (!playing && S.countOn && !rec && y === 0) countdown(() => setPlaying(true));
     else setPlaying(!playing);
   }
@@ -494,6 +557,7 @@
     cursorFromY(); if (was) setPlaying(true);
   };
   $('bRec').onclick = toggleRec;
+  $('bFit').onclick = () => { S.fit = S.fit === 'fill' ? 'contain' : 'fill'; save(); applyFit(); };
 
   document.addEventListener('keydown', e => {
     if ($('stage').classList.contains('hidden') || !$('review').classList.contains('hidden')) return;
