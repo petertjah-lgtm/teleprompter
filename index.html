@@ -178,6 +178,7 @@
     <strong>Take <span id="takeNo">1</span></strong>
     <video id="playback" controls playsinline></video>
     <div class="row">
+      <button class="btn hidden" id="share">Save to Photos</button>
       <a class="btn" id="dl" download>Download</a>
       <button class="btn ghost" id="retake">Retake</button>
       <button class="btn ghost" id="closeReview">Close</button>
@@ -531,7 +532,12 @@
   }
 
   // ---------- Recording ----------
-  let rec = null, chunks = [], recStart = 0, recTimer = null, takes = 0, lastUrl = null;
+  let rec = null, chunks = [], recStart = 0, recTimer = null, takes = 0, lastUrl = null, lastFile = null;
+  $('share').onclick = async () => {
+    if (!lastFile) return;
+    try { await navigator.share({ files:[lastFile] }); }
+    catch(e){ if (e.name !== 'AbortError') $('dl').click(); }  // fall back to a normal download
+  };
   function pickMime(){
     const opts = ['video/mp4;codecs=avc1.42E01E,mp4a.40.2','video/mp4','video/webm;codecs=vp9,opus','video/webm;codecs=vp8,opus','video/webm'];
     return opts.find(m => window.MediaRecorder && MediaRecorder.isTypeSupported(m)) || '';
@@ -559,6 +565,11 @@
       $('playback').src = lastUrl;
       $('dl').href = lastUrl;
       $('dl').download = `take-${takes}-${new Date().toISOString().slice(0,19).replace(/[:T]/g,'-')}.${type.includes('mp4')?'mp4':'webm'}`;
+      // Phones: the share sheet offers "Save Video", which puts the take straight into Photos
+      lastFile = new File([blob], $('dl').download, { type: type.split(';')[0] });
+      const canShare = !!(navigator.canShare && navigator.canShare({ files:[lastFile] }));
+      $('share').classList.toggle('hidden', !canShare);
+      $('dl').classList.toggle('ghost', canShare);
       setPlaying(false);
       $('review').classList.remove('hidden');
     };
